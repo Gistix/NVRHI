@@ -911,6 +911,22 @@ namespace nvrhi::vulkan
         // Sized once up front: each entry's build info points into its own vectors.
         std::vector<BottomLevelBuildData> builds(numBuilds);
 
+        // Geometries in a batch usually share input buffers (a common transform buffer, partitions of one
+        // vertex buffer), so skip repeats of the last buffer seen in each slot. Requiring the same state again
+        // before the single commit below is a no-op, and the command buffer already holds a reference.
+        enum InputSlot { Index, Vertex, Omm, Transform, SlotCount };
+        IBuffer* lastInputs[SlotCount] = {};
+        auto useInput = [&](InputSlot slot, IBuffer* buffer)
+        {
+            if (!buffer || buffer == lastInputs[slot])
+                return;
+            lastInputs[slot] = buffer;
+
+            m_CurrentCmdBuf->referencedResources.push_back(buffer);
+            if (m_EnableAutomaticBarriers)
+                requireBufferState(buffer, nvrhi::ResourceStates::AccelStructBuildInput);
+        };
+
         // Pass 1: convert geometries and request every input buffer state, so the barriers for the
         // whole batch are committed together instead of once per BLAS.
         for (size_t b = 0; b < numBuilds; b++)
@@ -946,26 +962,11 @@ namespace nvrhi::vulkan
                 {
                 case rt::GeometryType::Triangles: {
                     const rt::GeometryTriangles& srct = src.geometryData.triangles;
-                    if (srct.indexBuffer)
-                        m_CurrentCmdBuf->referencedResources.push_back(srct.indexBuffer);
-                    if (srct.vertexBuffer)
-                        m_CurrentCmdBuf->referencedResources.push_back(srct.vertexBuffer);
+                    useInput(Index, srct.indexBuffer);
+                    useInput(Vertex, srct.vertexBuffer);
                     if (OpacityMicromap* om = checked_cast<OpacityMicromap*>(srct.opacityMicromap))
-                        m_CurrentCmdBuf->referencedResources.push_back(om->dataBuffer);
-                    if (src.transformBuffer)
-                        m_CurrentCmdBuf->referencedResources.push_back(src.transformBuffer);
-
-                    if (m_EnableAutomaticBarriers)
-                    {
-                        if (srct.indexBuffer)
-                            requireBufferState(srct.indexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
-                        if (srct.vertexBuffer)
-                            requireBufferState(srct.vertexBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
-                        if (OpacityMicromap* om = checked_cast<OpacityMicromap*>(srct.opacityMicromap))
-                            requireBufferState(om->dataBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
-                        if (src.transformBuffer)
-                            requireBufferState(src.transformBuffer, nvrhi::ResourceStates::AccelStructBuildInput);
-                    }
+                        useInput(Omm, om->dataBuffer);
+                    useInput(Transform, src.transformBuffer);
                     break;
                 }
                 case rt::GeometryType::AABBs: {
