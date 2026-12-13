@@ -3585,6 +3585,16 @@ namespace nvrhi
 		// - Vulkan: Maps to vkCmdDrawIndexedIndirectCount.
 		virtual void drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) = 0;
 
+        // Draws non-indexed primitives using the parameters provided in the indirect arguments buffer
+        //   at offset 'paramOffsetBytes'. The record layout follows drawIndirect, including the pipeline's
+        //   indirect push constant when it uses one.
+        // The draw count is read from the indirectCountBuffer specified in setGraphicsState(...)
+        //   at offset 'countOffsetBytes'.
+        // - DX11: Falls back to drawIndirect(paramOffsetBytes, maxDrawCount)
+        // - DX12: Maps to ExecuteIndirect with pCountBuffer parameter.
+        // - Vulkan: Maps to vkCmdDrawIndirectCount.
+        virtual void drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) = 0;
+
         // Sets the specified compute state on the command list.
         // The state includes the pipeline (or individual shaders on DX11) and all resources bound to it.
         // See the members of ComputeState for more information.

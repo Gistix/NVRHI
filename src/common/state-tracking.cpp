@@ -296,6 +296,15 @@ namespace nvrhi
             m_MessageCallback->message(MessageSeverity::Error, ss.str().c_str());
         }
 
+        // A buffer held in a combination of read-only states needs no transition for any of them
+        // (example: a packed geometry buffer read as index buffer and through SRVs at once)
+        const ResourceStates readOnlyBufferStates = ResourceStates::ConstantBuffer | ResourceStates::VertexBuffer |
+            ResourceStates::IndexBuffer | ResourceStates::IndirectArgument | ResourceStates::ShaderResource |
+            ResourceStates::CopySource | ResourceStates::AccelStructBuildInput | ResourceStates::OpacityMicromapBuildInput;
+
+        if (tracking->state != state && (tracking->state & ~readOnlyBufferStates) == 0 && (tracking->state & state) == state)
+            return;
+
         bool transitionNecessary = tracking->state != state;
         bool uavNecessary = ((state & ResourceStates::UnorderedAccess) != 0)
             && (tracking->enableUavBarriers || !tracking->firstUavBarrierPlaced);

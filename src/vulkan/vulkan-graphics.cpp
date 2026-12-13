@@ -757,4 +757,25 @@ namespace nvrhi::vulkan
         );
     }
 
+    void CommandList::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        assert(m_CurrentCmdBuf);
+
+        updateGraphicsVolatileBuffers();
+
+        Buffer* paramBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        Buffer* countBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(paramBuffer);
+        assert(countBuffer);
+
+        m_CurrentCmdBuf->cmdBuf.drawIndirectCount(
+            paramBuffer->buffer,
+            paramOffsetBytes,
+            countBuffer->buffer,
+            countOffsetBytes,
+            maxDrawCount,
+            sizeof(DrawIndirectArguments)
+        );
+    }
+
 } // namespace nvrhi::vulkan

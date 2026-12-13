@@ -618,6 +618,7 @@ namespace nvrhi::d3d12
         RefCountPtr<RootSignature> rootSignature;
         RefCountPtr<ID3D12PipelineState> pipelineState;
         RefCountPtr<ID3D12CommandSignature> indirectCommandSignature;
+        RefCountPtr<ID3D12CommandSignature> indirectIndexedCommandSignature;
 
         bool requiresBlendFactor = false;
         
@@ -1077,6 +1078,7 @@ namespace nvrhi::d3d12
         void drawIndirect(uint32_t offsetBytes, uint32_t drawCount) override;
         void drawIndexedIndirect(uint32_t offsetBytes, uint32_t drawCount) override;
         void drawIndexedIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) override;
+        void drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount) override;
 
         void setComputeState(const ComputeState& state) override;
         void dispatch(uint32_t groupsX, uint32_t groupsY = 1, uint32_t groupsZ = 1) override;

@@ -428,6 +428,13 @@ namespace nvrhi::d3d11
         drawIndexedIndirect(paramOffsetBytes, maxDrawCount);
     }
 
+    void CommandList::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        (void)countOffsetBytes;
+        // D3D11 doesn't support count buffers - fall back to default drawIndirect behavior
+        drawIndirect(paramOffsetBytes, maxDrawCount);
+    }
+
     ID3D11BlendState* Device::getBlendState(const BlendState& blendState)
     {
         size_t hash = 0;

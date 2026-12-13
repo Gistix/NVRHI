@@ -232,6 +232,13 @@ namespace nvrhi::d3d12
                 HRESULT hr = m_Context.device->CreateCommandSignature(&csDesc, pso->rootSignature->handle, IID_PPV_ARGS(&pso->indirectCommandSignature));
                 if (FAILED(hr))
                     m_Context.error("Failed to create an indirect command signature for the push constant");
+
+                argDescs[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+                csDesc.ByteStride = 24; // 4 bytes constant + 20 bytes DrawIndexedArguments
+
+                hr = m_Context.device->CreateCommandSignature(&csDesc, pso->rootSignature->handle, IID_PPV_ARGS(&pso->indirectIndexedCommandSignature));
+                if (FAILED(hr))
+                    m_Context.error("Failed to create an indexed indirect command signature for the push constant");
             }
             else
             {
@@ -624,6 +631,32 @@ namespace nvrhi::d3d12
         }
     }
 
+    void CommandList::drawIndirectCount(uint32_t paramOffsetBytes, uint32_t countOffsetBytes, uint32_t maxDrawCount)
+    {
+        Buffer* paramBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
+        Buffer* countBuffer = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectCountBuffer);
+        assert(paramBuffer);
+        assert(countBuffer);
+
+        updateGraphicsVolatileBuffers();
+
+        ID3D12CommandSignature* signature = m_Context.drawIndirectSignature.Get();
+
+        GraphicsPipeline* pso = checked_cast<GraphicsPipeline*>(m_CurrentGraphicsState.pipeline);
+        if (pso && pso->desc.useIndirectPushConstant)
+        {
+            if (!pso->indirectCommandSignature)
+            {
+                m_Context.error("drawIndirectCount: the pipeline uses an indirect push constant, but its command signature could not be created");
+                return;
+            }
+
+            signature = pso->indirectCommandSignature.Get();
+        }
+
+        m_ActiveCommandList->commandList->ExecuteIndirect(signature, maxDrawCount, paramBuffer->resource, paramOffsetBytes, countBuffer->resource, countOffsetBytes);
+    }
+
     void CommandList::drawIndexedIndirect(uint32_t offsetBytes, uint32_t drawCount)
     {
         Buffer* indirectParams = checked_cast<Buffer*>(m_CurrentGraphicsState.indirectParams);
@@ -643,8 +676,22 @@ namespace nvrhi::d3d12
 
         updateGraphicsVolatileBuffers();
 
+        ID3D12CommandSignature* signature = m_Context.drawIndexedIndirectSignature;
+
+        GraphicsPipeline* pso = checked_cast<GraphicsPipeline*>(m_CurrentGraphicsState.pipeline);
+        if (pso && pso->desc.useIndirectPushConstant)
+        {
+            if (!pso->indirectIndexedCommandSignature)
+            {
+                m_Context.error("drawIndexedIndirectCount: the pipeline uses an indirect push constant, but its command signature could not be created");
+                return;
+            }
+
+            signature = pso->indirectIndexedCommandSignature.Get();
+        }
+
         m_ActiveCommandList->commandList->ExecuteIndirect(
-            m_Context.drawIndexedIndirectSignature,
+            signature,
             maxDrawCount,
             paramBuffer->resource,
             paramOffsetBytes,
