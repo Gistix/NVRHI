@@ -3692,7 +3692,9 @@ namespace nvrhi
         // overlap them:
         // - Vulkan: one barrier commit, then a single vkCmdBuildAccelerationStructuresKHR
         //   (with RTXMU: one call for new BLASes and one for updates/rebuilds).
-        // - Other backends: falls back to one buildBottomLevelAccelStruct call per entry.
+        // - DX12: one barrier commit, then one BuildRaytracingAccelerationStructure call per BLAS
+        //   with no barriers in between.
+        // - DX11: Not supported.
         virtual void buildBottomLevelAccelStructs(const rt::BottomLevelAccelStructBuild* pBuilds, size_t numBuilds)
         {
             for (size_t i = 0; i < numBuilds; i++)

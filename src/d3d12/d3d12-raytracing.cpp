@@ -2358,90 +2358,84 @@ namespace dxr_clusters
 #endif
     }
 
-    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* _as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags)
+    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags)
     {
-        AccelStruct* as = checked_cast<AccelStruct*>(_as);
+        rt::BottomLevelAccelStructBuild build;
+        build.accelStruct = as;
+        build.geometries = pGeometries;
+        build.numGeometries = numGeometries;
+        build.buildFlags = buildFlags;
+        buildBottomLevelAccelStructs(&build, 1);
+    }
 
-        const bool performUpdate = (buildFlags & rt::AccelStructBuildFlags::PerformUpdate) != 0;
-        if (performUpdate)
+    void CommandList::buildBottomLevelAccelStructs(const rt::BottomLevelAccelStructBuild* pBuilds, size_t numBuilds)
+    {
+        if (numBuilds == 0)
+            return;
+
+        // Geometries in a batch usually share input buffers (a common transform buffer, partitions of one
+        // vertex buffer), so skip repeats of the last buffer seen in each slot. Requiring the same state again
+        // before the single commit below is a no-op, and the command list already holds a reference.
+        enum InputSlot { Index, Vertex, OmmIndex, Transform, SlotCount };
+        IBuffer* lastInputs[SlotCount] = {};
+        auto useInput = [&](InputSlot slot, IBuffer* buffer)
         {
-            assert(as->allowUpdate);
-        }
+            if (!buffer || buffer == lastInputs[slot])
+                return;
+            lastInputs[slot] = buffer;
 
-        for (uint32_t i = 0; i < numGeometries; i++)
+            m_Instance->referencedResources.push_back(buffer);
+            if (m_EnableAutomaticBarriers)
+                requireBufferState(buffer, ResourceStates::AccelStructBuildInput);
+        };
+
+        // Pass 1: request every buffer state, so the barriers for the whole batch are committed together
+        // instead of once per BLAS.
+        for (size_t b = 0; b < numBuilds; b++)
         {
-            const auto& geometryDesc = pGeometries[i];
-            if (geometryDesc.geometryType == rt::GeometryType::Triangles)
+            const rt::BottomLevelAccelStructBuild& build = pBuilds[b];
+
+            for (size_t i = 0; i < build.numGeometries; i++)
             {
-                const auto& triangles = geometryDesc.geometryData.triangles;
-
-                OpacityMicromap* om = triangles.opacityMicromap ? checked_cast<OpacityMicromap*>(triangles.opacityMicromap) : nullptr;
-
-                if (m_EnableAutomaticBarriers)
+                const auto& geometryDesc = build.geometries[i];
+                if (geometryDesc.geometryType == rt::GeometryType::Triangles)
                 {
-                    requireBufferState(triangles.indexBuffer, ResourceStates::AccelStructBuildInput);
-                    requireBufferState(triangles.vertexBuffer, ResourceStates::AccelStructBuildInput);
-                    if (om)
-                        requireBufferState(om->dataBuffer, ResourceStates::AccelStructBuildInput);
-                    if (triangles.ommIndexBuffer)
-                        requireBufferState(triangles.ommIndexBuffer, ResourceStates::AccelStructBuildInput);
-                    if (geometryDesc.transformBuffer)
-                        requireBufferState(geometryDesc.transformBuffer, ResourceStates::AccelStructBuildInput);
+                    const auto& triangles = geometryDesc.geometryData.triangles;
+
+                    useInput(Index, triangles.indexBuffer);
+                    useInput(Vertex, triangles.vertexBuffer);
+                    useInput(OmmIndex, triangles.ommIndexBuffer);
+                    useInput(Transform, geometryDesc.transformBuffer);
+
+                    if (OpacityMicromap* om = triangles.opacityMicromap ? checked_cast<OpacityMicromap*>(triangles.opacityMicromap) : nullptr)
+                    {
+                        if (m_EnableAutomaticBarriers)
+                            requireBufferState(om->dataBuffer, ResourceStates::AccelStructBuildInput);
+                        if (om->desc.trackLiveness)
+                            m_Instance->referencedResources.push_back(om);
+                    }
                 }
-
-                m_Instance->referencedResources.push_back(triangles.indexBuffer);
-                m_Instance->referencedResources.push_back(triangles.vertexBuffer);
-                if (om && om->desc.trackLiveness)
-                    m_Instance->referencedResources.push_back(om);
-                if (triangles.ommIndexBuffer)
-                    m_Instance->referencedResources.push_back(triangles.ommIndexBuffer);
-                if (geometryDesc.transformBuffer)
-                    m_Instance->referencedResources.push_back(geometryDesc.transformBuffer);
-            }
-            else if (geometryDesc.geometryType == rt::GeometryType::AABBs)
-            {
-                const auto& aabbs = geometryDesc.geometryData.aabbs;
-
-                if (m_EnableAutomaticBarriers)
+                else if (geometryDesc.geometryType == rt::GeometryType::AABBs)
                 {
-                    requireBufferState(aabbs.buffer, ResourceStates::AccelStructBuildInput);
+                    useInput(Vertex, geometryDesc.geometryData.aabbs.buffer);
                 }
-
-                m_Instance->referencedResources.push_back(aabbs.buffer);
-            }
 #if NVRHI_WITH_NVAPI_LSS
-            else if (geometryDesc.geometryType == rt::GeometryType::Spheres)
-            {
-                const auto& spheres = geometryDesc.geometryData.spheres;
-
-                if (m_EnableAutomaticBarriers)
+                else if (geometryDesc.geometryType == rt::GeometryType::Spheres)
                 {
-                    if (spheres.indexBuffer)
-                    {
-                        requireBufferState(spheres.indexBuffer, ResourceStates::AccelStructBuildInput);
-                    }
-                    requireBufferState(spheres.vertexBuffer, ResourceStates::AccelStructBuildInput);
+                    useInput(Index, geometryDesc.geometryData.spheres.indexBuffer);
+                    useInput(Vertex, geometryDesc.geometryData.spheres.vertexBuffer);
                 }
-
-                m_Instance->referencedResources.push_back(spheres.indexBuffer);
-                m_Instance->referencedResources.push_back(spheres.vertexBuffer);
-            }
-            else if (geometryDesc.geometryType == rt::GeometryType::Lss)
-            {
-                const auto& lss = geometryDesc.geometryData.lss;
-
-                if (m_EnableAutomaticBarriers)
+                else if (geometryDesc.geometryType == rt::GeometryType::Lss)
                 {
-                    if (lss.indexBuffer)
-                    {
-                        requireBufferState(lss.indexBuffer, ResourceStates::AccelStructBuildInput);
-                    }
-                    requireBufferState(lss.vertexBuffer, ResourceStates::AccelStructBuildInput);
+                    useInput(Index, geometryDesc.geometryData.lss.indexBuffer);
+                    useInput(Vertex, geometryDesc.geometryData.lss.vertexBuffer);
                 }
-
-                m_Instance->referencedResources.push_back(lss.indexBuffer);
-                m_Instance->referencedResources.push_back(lss.vertexBuffer);
+#endif
             }
+
+#ifndef NVRHI_WITH_RTXMU
+            if (m_EnableAutomaticBarriers)
+                requireBufferState(checked_cast<AccelStruct*>(build.accelStruct)->dataBuffer, ResourceStates::AccelStructWrite);
 #endif
         }
 
@@ -2451,160 +2445,196 @@ namespace dxr_clusters
         }
         commitBarriers();
 
-        D3D12BuildRaytracingAccelerationStructureInputs inputs;
-        inputs.SetType(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL);
-        if (as->allowUpdate)
-            inputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)buildFlags | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE);
-        else
-            inputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)buildFlags);
+        // Pass 2: convert the geometries. Sized once up front: the D3D12 inputs point into each entry's vectors.
+        std::vector<D3D12BuildRaytracingAccelerationStructureInputs> batchInputs(numBuilds);
 
-        inputs.SetGeometryDescCount((UINT)numGeometries);
-        bool hasOMM = false;
-        for (uint32_t i = 0; i < numGeometries; i++)
+#ifdef NVRHI_WITH_RTXMU
+        // RTXMU takes BLASes it has not seen yet and BLASes it already manages (updates and rebuilds) separately.
+        std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS> newInputs, existingInputs;
+        std::vector<AccelStruct*> newAccelStructs;
+        std::vector<uint64_t> existingIds;
+        existingInputs.reserve(numBuilds);
+        existingIds.reserve(numBuilds);
+#endif
+
+        for (size_t b = 0; b < numBuilds; b++)
         {
-            const auto& geometryDesc = pGeometries[i];
+            const rt::BottomLevelAccelStructBuild& build = pBuilds[b];
+            const rt::GeometryDesc* pGeometries = build.geometries;
+            const size_t numGeometries = build.numGeometries;
+            AccelStruct* as = checked_cast<AccelStruct*>(build.accelStruct);
 
-            D3D12_GPU_VIRTUAL_ADDRESS gpuVA = 0;
-            if (geometryDesc.useTransform)
+            const bool performUpdate = (build.buildFlags & rt::AccelStructBuildFlags::PerformUpdate) != 0;
+            if (performUpdate)
             {
-                if (geometryDesc.transformBuffer)
-                {
-                    gpuVA = checked_cast<Buffer*>(geometryDesc.transformBuffer)->gpuVA + geometryDesc.transformBufferOffset;
-                }
-                else
-                {
-                    void* cpuVA = nullptr;
-                    if (!m_UploadManager.suballocateBuffer(sizeof(rt::AffineTransform), nullptr, nullptr, nullptr,
-                        &cpuVA, &gpuVA, m_RecordingVersion, D3D12_RAYTRACING_TRANSFORM3X4_BYTE_ALIGNMENT))
-                    {
-                        m_Context.error("Couldn't suballocate an upload buffer");
-                        return;
-                    }
-
-                    memcpy(cpuVA, &geometryDesc.transform, sizeof(rt::AffineTransform));
-                }
+                assert(as->allowUpdate);
             }
 
-            D3D12RaytracingGeometryDesc& geomDesc = inputs.GetGeometryDesc(i);
-            fillD3dGeometryDesc(geomDesc, geometryDesc, gpuVA);
-            if (geometryDesc.geometryData.triangles.opacityMicromap != nullptr)
-            {
-                hasOMM = true;
-            }
-        }
-#if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
-        if (hasOMM)
-        {
-            inputs.SetOMMDescCount((uint32_t)numGeometries);
+            D3D12BuildRaytracingAccelerationStructureInputs& inputs = batchInputs[b];
+            inputs.SetType(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL);
+            if (as->allowUpdate)
+                inputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)build.buildFlags | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE);
+            else
+                inputs.SetFlags((D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS)build.buildFlags);
 
+            inputs.SetGeometryDescCount((UINT)numGeometries);
+            [[maybe_unused]] bool hasOMM = false;
+            bool transformsReady = true;
             for (uint32_t i = 0; i < numGeometries; i++)
             {
-                const rt::GeometryDesc& srcDesc = pGeometries[i];
-                D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& outLinkage = inputs.GetOMMLinkageDesc(i);
-                fillD3dGeometryOMMLinkageDesc(outLinkage, srcDesc);
+                const auto& geometryDesc = pGeometries[i];
+
+                D3D12_GPU_VIRTUAL_ADDRESS gpuVA = 0;
+                if (geometryDesc.useTransform)
+                {
+                    if (geometryDesc.transformBuffer)
+                    {
+                        gpuVA = checked_cast<Buffer*>(geometryDesc.transformBuffer)->gpuVA + geometryDesc.transformBufferOffset;
+                    }
+                    else
+                    {
+                        void* cpuVA = nullptr;
+                        if (!m_UploadManager.suballocateBuffer(sizeof(rt::AffineTransform), nullptr, nullptr, nullptr,
+                            &cpuVA, &gpuVA, m_RecordingVersion, D3D12_RAYTRACING_TRANSFORM3X4_BYTE_ALIGNMENT))
+                        {
+                            m_Context.error("Couldn't suballocate an upload buffer");
+                            transformsReady = false;
+                            break;
+                        }
+
+                        memcpy(cpuVA, &geometryDesc.transform, sizeof(rt::AffineTransform));
+                    }
+                }
+
+                fillD3dGeometryDesc(inputs.GetGeometryDesc(i), geometryDesc, gpuVA);
+                if (geometryDesc.geometryType == rt::GeometryType::Triangles && geometryDesc.geometryData.triangles.opacityMicromap != nullptr)
+                {
+                    hasOMM = true;
+                }
             }
-        }
+
+            if (!transformsReady)
+                continue;
+
+#if NVRHI_D3D12_WITH_DXR12_OPACITY_MICROMAP
+            if (hasOMM)
+            {
+                inputs.SetOMMDescCount((uint32_t)numGeometries);
+
+                for (uint32_t i = 0; i < numGeometries; i++)
+                {
+                    const rt::GeometryDesc& srcDesc = pGeometries[i];
+                    D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC& outLinkage = inputs.GetOMMLinkageDesc(i);
+                    fillD3dGeometryOMMLinkageDesc(outLinkage, srcDesc);
+                }
+            }
 #endif
 
 #ifdef NVRHI_WITH_RTXMU
-        std::vector<uint64_t> accelStructsToBuild;
-        std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS> buildInputs;
-        buildInputs.push_back(inputs.GetAs<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>());
-
-        if(as->rtxmuId == ~0ull)
-        {
-            m_Context.rtxMemUtil->PopulateBuildCommandList(m_ActiveCommandList->commandList4.Get(),
-                                                           buildInputs.data(),
-                                                           buildInputs.size(),
-                                                           accelStructsToBuild);
-
-            as->rtxmuId = accelStructsToBuild[0];
-
-            as->rtxmuGpuVA = m_Context.rtxMemUtil->GetAccelStructGPUVA(as->rtxmuId);
-
-            m_Instance->rtxmuBuildIds.push_back(as->rtxmuId);
-
-        }
-        else
-        {
-            std::vector<uint64_t> buildsToUpdate(1, as->rtxmuId);
-
-            m_Context.rtxMemUtil->PopulateUpdateCommandList(m_ActiveCommandList->commandList4.Get(),
-                                                            buildInputs.data(),
-                                                            uint32_t(buildInputs.size()),
-                                                            buildsToUpdate);
-        }
+            if (as->rtxmuId == ~0ull)
+            {
+                newInputs.push_back(inputs.GetAs<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>());
+                newAccelStructs.push_back(as);
+            }
+            else
+            {
+                existingInputs.push_back(inputs.GetAs<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>());
+                existingIds.push_back(as->rtxmuId);
+            }
 #else
-        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO ASPreBuildInfo = {};
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO ASPreBuildInfo = {};
 
-        if (!m_Device->GetAccelStructPreBuildInfo(ASPreBuildInfo, as->getDesc()))
-            return;
+            if (!m_Device->GetAccelStructPreBuildInfo(ASPreBuildInfo, as->getDesc()))
+                continue;
 
-        if (ASPreBuildInfo.ResultDataMaxSizeInBytes > as->dataBuffer->desc.byteSize)
-        {
-            std::stringstream ss;
-            ss << "BLAS " << utils::DebugNameToString(as->desc.debugName) << " build requires at least "
-                << ASPreBuildInfo.ResultDataMaxSizeInBytes << " bytes in the data buffer, while the allocated buffer is only "
-                << as->dataBuffer->desc.byteSize << " bytes";
+            if (ASPreBuildInfo.ResultDataMaxSizeInBytes > as->dataBuffer->desc.byteSize)
+            {
+                std::stringstream ss;
+                ss << "BLAS " << utils::DebugNameToString(as->desc.debugName) << " build requires at least "
+                    << ASPreBuildInfo.ResultDataMaxSizeInBytes << " bytes in the data buffer, while the allocated buffer is only "
+                    << as->dataBuffer->desc.byteSize << " bytes";
 
-            m_Context.error(ss.str());
-            return;
-        }
+                m_Context.error(ss.str());
+                continue;
+            }
 
-        uint64_t scratchSize = performUpdate
-            ? ASPreBuildInfo.UpdateScratchDataSizeInBytes
-            : ASPreBuildInfo.ScratchDataSizeInBytes;
+            uint64_t scratchSize = performUpdate
+                ? ASPreBuildInfo.UpdateScratchDataSizeInBytes
+                : ASPreBuildInfo.ScratchDataSizeInBytes;
 
-        D3D12_GPU_VIRTUAL_ADDRESS scratchGpuVA = 0;
-        if (!m_DxrScratchManager.suballocateBuffer(scratchSize, m_ActiveCommandList->commandList, nullptr, nullptr, nullptr,
-            &scratchGpuVA, m_RecordingVersion, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT))
-        {
-            std::stringstream ss;
-            ss << "Couldn't suballocate a scratch buffer for BLAS " << utils::DebugNameToString(as->desc.debugName) << " build. "
-                "The build requires " << scratchSize << " bytes of scratch space.";
+            D3D12_GPU_VIRTUAL_ADDRESS scratchGpuVA = 0;
+            if (!m_DxrScratchManager.suballocateBuffer(scratchSize, m_ActiveCommandList->commandList, nullptr, nullptr, nullptr,
+                &scratchGpuVA, m_RecordingVersion, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT))
+            {
+                std::stringstream ss;
+                ss << "Couldn't suballocate a scratch buffer for BLAS " << utils::DebugNameToString(as->desc.debugName) << " build. "
+                    "The build requires " << scratchSize << " bytes of scratch space.";
 
-            m_Context.error(ss.str());
-            return;
-        }
-
-        if (m_EnableAutomaticBarriers)
-        {
-            requireBufferState(as->dataBuffer, nvrhi::ResourceStates::AccelStructWrite);
-            m_BindingStatesDirty = true;
-        }
-        commitBarriers();
+                m_Context.error(ss.str());
+                continue;
+            }
 
 #if NVRHI_WITH_NVAPI_OPACITY_MICROMAP || NVRHI_WITH_NVAPI_LSS
-        if (m_Device->GetOpacityMicromapSupported() || m_Device->GetLinearSweptSpheresSupported())
-        {
-            NVAPI_D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC_EX buildDesc = {};
-            buildDesc.inputs = inputs.GetAs<NVAPI_D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_EX>();
-            buildDesc.scratchAccelerationStructureData = scratchGpuVA;
-            buildDesc.destAccelerationStructureData = as->dataBuffer->gpuVA;
-            buildDesc.sourceAccelerationStructureData = performUpdate ? as->dataBuffer->gpuVA : 0;
+            if (m_Device->GetOpacityMicromapSupported() || m_Device->GetLinearSweptSpheresSupported())
+            {
+                NVAPI_D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC_EX buildDesc = {};
+                buildDesc.inputs = inputs.GetAs<NVAPI_D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_EX>();
+                buildDesc.scratchAccelerationStructureData = scratchGpuVA;
+                buildDesc.destAccelerationStructureData = as->dataBuffer->gpuVA;
+                buildDesc.sourceAccelerationStructureData = performUpdate ? as->dataBuffer->gpuVA : 0;
 
-            NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS params = {};
-            params.version = NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS_VER;
-            params.pDesc = &buildDesc;
-            params.numPostbuildInfoDescs = 0;
-            params.pPostbuildInfoDescs = nullptr;
-            [[maybe_unused]] NvAPI_Status status = NvAPI_D3D12_BuildRaytracingAccelerationStructureEx(m_ActiveCommandList->commandList4, &params);
-            assert(status == S_OK);
-        }
-        else
+                NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS params = {};
+                params.version = NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS_VER;
+                params.pDesc = &buildDesc;
+                params.numPostbuildInfoDescs = 0;
+                params.pPostbuildInfoDescs = nullptr;
+                [[maybe_unused]] NvAPI_Status status = NvAPI_D3D12_BuildRaytracingAccelerationStructureEx(m_ActiveCommandList->commandList4, &params);
+                assert(status == S_OK);
+            }
+            else
 #endif
-        {
-            D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
-            buildDesc.Inputs = inputs.GetAs<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>();
-            buildDesc.ScratchAccelerationStructureData = scratchGpuVA;
-            buildDesc.DestAccelerationStructureData = as->dataBuffer->gpuVA;
-            buildDesc.SourceAccelerationStructureData = performUpdate ? as->dataBuffer->gpuVA : 0;
-            m_ActiveCommandList->commandList4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
-        }
+            {
+                D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
+                buildDesc.Inputs = inputs.GetAs<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS>();
+                buildDesc.ScratchAccelerationStructureData = scratchGpuVA;
+                buildDesc.DestAccelerationStructureData = as->dataBuffer->gpuVA;
+                buildDesc.SourceAccelerationStructureData = performUpdate ? as->dataBuffer->gpuVA : 0;
+                m_ActiveCommandList->commandList4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+            }
 #endif // NVRHI_WITH_RTXMU
 
-        if (as->desc.trackLiveness)
-            m_Instance->referencedResources.push_back(as);
+            if (as->desc.trackLiveness)
+                m_Instance->referencedResources.push_back(as);
+        }
+
+#ifdef NVRHI_WITH_RTXMU
+        if (!newInputs.empty())
+        {
+            std::vector<uint64_t> accelStructsToBuild;
+            m_Context.rtxMemUtil->PopulateBuildCommandList(m_ActiveCommandList->commandList4.Get(),
+                                                           newInputs.data(),
+                                                           newInputs.size(),
+                                                           accelStructsToBuild);
+
+            // RTXMU returns the IDs in input order.
+            for (size_t i = 0; i < newAccelStructs.size(); i++)
+            {
+                AccelStruct* as = newAccelStructs[i];
+                as->rtxmuId = accelStructsToBuild[i];
+                as->rtxmuGpuVA = m_Context.rtxMemUtil->GetAccelStructGPUVA(as->rtxmuId);
+
+                m_Instance->rtxmuBuildIds.push_back(as->rtxmuId);
+            }
+        }
+
+        if (!existingInputs.empty())
+        {
+            m_Context.rtxMemUtil->PopulateUpdateCommandList(m_ActiveCommandList->commandList4.Get(),
+                                                            existingInputs.data(),
+                                                            uint32_t(existingInputs.size()),
+                                                            existingIds);
+        }
+#endif
     }
 
     void CommandList::compactBottomLevelAccelStructs()
