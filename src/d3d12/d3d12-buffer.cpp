@@ -89,7 +89,8 @@ namespace nvrhi::d3d12
         if (buffer->desc.canHaveUAVs)
             resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
-        if (d.isAccelStructStorage)
+        // Only needed with enhanced barriers; runtimes without them (stock Windows 10) reject the flag
+        if (d.isAccelStructStorage && m_EnhancedBarriersSupported)
         {
             resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
         }
